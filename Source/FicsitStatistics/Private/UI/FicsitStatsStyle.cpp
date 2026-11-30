@@ -23,6 +23,7 @@ namespace
 		TStrongObjectPtr<UFontFace> BoldFace;
 		TSharedPtr<FStandaloneCompositeFont> Regular;
 		TSharedPtr<FStandaloneCompositeFont> Bold;
+		TStrongObjectPtr<UFontFace> CjkFallbackFace;
 		bool bTried = false;
 	};
 
@@ -32,16 +33,22 @@ namespace
 		return Cache;
 	}
 
-	TSharedPtr<FStandaloneCompositeFont> MakeComposite(UFontFace* Face)
+	TSharedPtr<FStandaloneCompositeFont> MakeComposite(UFontFace* PrimaryFace, UFontFace* FallbackFace)
 	{
-		if (!Face)
+		if (!PrimaryFace)
 		{
 			return nullptr;
 		}
 		TSharedPtr<FStandaloneCompositeFont> Composite = MakeShared<FStandaloneCompositeFont>();
 		FTypefaceEntry& Entry = Composite->DefaultTypeface.Fonts.AddDefaulted_GetRef();
 		Entry.Name = TEXT("Regular");
-		Entry.Font = FFontData(Face);
+		Entry.Font = FFontData(PrimaryFace);
+		if (FallbackFace) {
+			Composite->FallbackTypeface.ScalingFactor = 1.0f;
+			FTypefaceEntry& FallbackEntry = Composite->FallbackTypeface.Typeface.Fonts.AddDefaulted_GetRef();
+			FallbackEntry.Name = TEXT("Regular");
+			FallbackEntry.Font = FFontData(FallbackFace, 0);
+		}
 		return Composite;
 	}
 
@@ -120,8 +127,12 @@ namespace FicsitStatsStyle
 			Cache.bTried = true;
 			Cache.RegularFace.Reset(LoadObject<UFontFace>(nullptr, TEXT("/Game/FactoryGame/Interface/Font/NotoSans-Regular.NotoSans-Regular")));
 			Cache.BoldFace.Reset(LoadObject<UFontFace>(nullptr, TEXT("/Game/FactoryGame/Interface/Font/NotoSans-SemiBold.NotoSans-SemiBold")));
-			Cache.Regular = MakeComposite(Cache.RegularFace.Get());
-			Cache.Bold = MakeComposite(Cache.BoldFace.Get());
+			Cache.CjkFallbackFace.Reset(LoadObject<UFontFace>(
+				nullptr,
+				TEXT("/Game/FactoryGame/Interface/Font/NotoSansCJK-Regular.NotoSansCJK-Regular")
+			));
+			Cache.Regular = MakeComposite(Cache.RegularFace.Get(), Cache.CjkFallbackFace.Get());
+			Cache.Bold = MakeComposite(Cache.BoldFace.Get(), Cache.CjkFallbackFace.Get());
 		}
 
 		const TSharedPtr<FStandaloneCompositeFont>& Composite = bBold ? Cache.Bold : Cache.Regular;

@@ -101,15 +101,7 @@ jobs:
           Set-ItemProperty -Path $regPath -Name $engineAssoc -Value "${{ env.UE_DIR }}" -Type String
           Write-Host "Registered EngineAssociation '$engineAssoc' -> ${{ env.UE_DIR }}"
 
-      - name: Try pop integrated Wwise plugin cache
-        id: wwise-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ github.workspace }}\SML\Plugins\Wwise
-          key: wwise-${{ env.WWISE_SDK_VERSION }}-${{ env.WWISE_INTEGRATION_VERSION }}
-
       - name: Download & Integrate Wwise
-        if: steps.wwise-cache.outputs.cache-hit != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           WWISE_EMAIL: ${{ secrets.WWISE_EMAIL }}
