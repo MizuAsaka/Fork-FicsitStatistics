@@ -1,0 +1,151 @@
+name: Build Mod
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+env:
+  MOD_REFERENCE: "FicsitStatistics"
+  SML_REF: "v3.12.1"
+  UE_RELEASE_TAG: "latest"
+  WWISE_SDK_VERSION: "2025.1.6.9117"
+  WWISE_INTEGRATION_VERSION: "2025.1.6.4248"
+  UE_DIR: "D:\\Bld\\UE_CSS"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout SML starter proj
+        uses: actions/checkout@v4
+        with:
+          repository: satisfactorymodding/SatisfactoryModLoader
+          ref: ${{ env.SML_REF }}
+          path: ${{ github.workspace }}\SML
+
+      - name: Redirect tmp & DDC to alt drive & cap UBT mem usage
+        run: |
+          New-Item -ItemType Directory -Force -Path "D:\temp", "D:\DDC", "D:\Bld" | Out-Null
+          "TEMP=D:\temp" >> $env:GITHUB_ENV
+          "TMP=D:\temp" >> $env:GITHUB_ENV
+          "UE-LocalDataCachePath=D:\DDC" >> $env:GITHUB_ENV
+          "UE-SharedDataCachePath=D:\DDC" >> $env:GITHUB_ENV
+
+          $ubtConfigDir = "$env:APPDATA\Unreal Engine\UnrealBuildTool"
+          New-Item -ItemType Directory -Force -Path $ubtConfigDir | Out-Null
+          @"
+          <?xml version="1.0" encoding="utf-8" ?>
+          <Configuration xmlns="https://www.unrealengine.com/BuildConfiguration">
+            <BuildConfiguration>
+              <MaxParallelActions>3</MaxParallelActions>
+            </BuildConfiguration>
+          </Configuration>
+          "@ | Set-Content -Path "$ubtConfigDir\BuildConfiguration.xml" -Encoding UTF8
+
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          path: ${{ github.workspace }}\SML\Mods\${{ env.MOD_REFERENCE }}
+          lfs: true
+
+      - name: Download & Install CSS Unreal Engine
+        env:
+          GH_TOKEN: ${{ secrets.CUSTOM_GH_TOKEN }}
+        run: |
+          $installerDir = "D:\temp\ue_installer"
+          New-Item -ItemType Directory -Force -Path $installerDir, "${{ env.UE_DIR }}" | Out-Null
+
+          Write-Host "Downloading CSS UE installer from GitHub releases..."
+          if ("${{ env.UE_RELEASE_TAG }}" -eq "latest") {
+            gh release download `
+              --repo satisfactorymodding/UnrealEngine `
+              -p "UnrealEngine-CSS-Editor-Win64.exe" `
+              -p "UnrealEngine-CSS-Editor-Win64-*.bin" `
+              -D $installerDir
+          } else {
+            gh release download "${{ env.UE_RELEASE_TAG }}" `
+              --repo satisfactorymodding/UnrealEngine `
+              -p "UnrealEngine-CSS-Editor-Win64.exe" `
+              -p "UnrealEngine-CSS-Editor-Win64-*.bin" `
+              -D $installerDir
+          }
+
+          Get-ChildItem $installerDir | Format-Table Name, @{N="Size(GB)";E={[math]::Round($_.Length/1GB,2)}}
+
+          Write-Host "Running InnoSetup installation to ${{ env.UE_DIR }}..."
+          $proc = Start-Process `
+            -FilePath "$installerDir\UnrealEngine-CSS-Editor-Win64.exe" `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=`"${{ env.UE_DIR }}`"" `
+            -Wait -PassThru -NoNewWindow
+
+          if ($proc.ExitCode -ne 0) {
+            throw "Unreal Engine installer failed with exit code $($proc.ExitCode)"
+          }
+
+          Remove-Item $installerDir -Recurse -Force
+
+      - name: Register EngineAssociation in winreg
+        run: |
+          $uproject = Get-Content "${{ github.workspace }}\SML\FactoryGame.uproject" | ConvertFrom-Json
+          $engineAssoc = $uproject.EngineAssociation
+          $regPath = "HKCU:\SOFTWARE\Epic Games\Unreal Engine\Builds"
+          if (!(Test-Path $regPath)) {
+            New-Item -Path $regPath -Force | Out-Null
+          }
+          Set-ItemProperty -Path $regPath -Name $engineAssoc -Value "${{ env.UE_DIR }}" -Type String
+          Write-Host "Registered EngineAssociation '$engineAssoc' -> ${{ env.UE_DIR }}"
+
+      - name: Try pop integrated Wwise plugin cache
+        id: wwise-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}\SML\Plugins\Wwise
+          key: wwise-${{ env.WWISE_SDK_VERSION }}-${{ env.WWISE_INTEGRATION_VERSION }}
+
+      - name: Download & Integrate Wwise
+        if: steps.wwise-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WWISE_EMAIL: ${{ secrets.WWISE_EMAIL }}
+          WWISE_PASSWORD: ${{ secrets.WWISE_PASSWORD }}
+        run: |
+          gh release download --repo mircearoata/wwise-cli -p "wwise-cli_windows_amd64.exe" -D "D:\temp"
+          & "D:\temp\wwise-cli_windows_amd64.exe" download `
+            --sdk-version "${{ env.WWISE_SDK_VERSION }}" `
+            --filter Packages=SDK `
+            --filter DeploymentPlatforms=Windows_vc170 `
+            --filter DeploymentPlatforms=
+          & "D:\temp\wwise-cli_windows_amd64.exe" integrate-ue `
+            --integration-version "${{ env.WWISE_INTEGRATION_VERSION }}" `
+            --project "${{ github.workspace }}\SML\FactoryGame.uproject"
+
+      - name: Build FactoryEditor Target
+        run: |
+          $ubt = "${{ env.UE_DIR }}\Engine\Binaries\DotNET\UnrealBuildTool\UnrealBuildTool.exe"
+          & $ubt -projectfiles -project="${{ github.workspace }}\SML\FactoryGame.uproject" -game -rocket -progress
+          & $ubt Development Win64 -Project="${{ github.workspace }}\SML\FactoryGame.uproject" -TargetType=Editor -WaitMutex -progress
+
+      - name: Package Mod via Alpakit (PackagePlugin)
+        run: |
+          $uat = "${{ env.UE_DIR }}\Engine\Build\BatchFiles\RunUAT.bat"
+          & $uat `
+            -ScriptsForProject="${{ github.workspace }}\SML\FactoryGame.uproject" `
+            PackagePlugin `
+            -Project="${{ github.workspace }}\SML\FactoryGame.uproject" `
+            -DLCName="${{ env.MOD_REFERENCE }}" `
+            -clientconfig=Shipping `
+            -platform=Win64 `
+            -build -nocompileeditor -installed -merge -utf8output
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.MOD_REFERENCE }}-Win64
+          path: ${{ github.workspace }}\SML\Saved\ArchivedPlugins\${{ env.MOD_REFERENCE }}\*.zip
+          if-no-files-found: error
