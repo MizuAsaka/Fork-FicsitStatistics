@@ -51,7 +51,7 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
         with:
-          path: ${{ github.workspace }}\SML\Mods\${{ env.MOD_REFERENCE }}
+          path: ${{ github.workspace }}\SML\Mods\GameFeatures\${{ env.MOD_REFERENCE }}
           lfs: true
 
       - name: Download & Install CSS Unreal Engine
